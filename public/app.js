@@ -806,8 +806,10 @@ let cachedUsers = [];
 async function loadUsers() {
   cachedUsers = await api('/api/users');
   document.getElementById('usersTbody').innerHTML = cachedUsers
-    .map(
-      (u) => `
+    .map((u) => {
+      const isActive = Number(u.is_active ?? 1) === 1;
+      const nextVal = isActive ? 0 : 1;
+      return `
       <tr>
         <td>${u.row_id}</td>
         <td><strong>${esc(u.title)}${esc(u.fname)} ${esc(u.lname)}</strong></td>
@@ -815,13 +817,31 @@ async function loadUsers() {
         <td>${esc(u.unit_name || '-')}</td>
         <td>${esc(u.telephone || '-')}</td>
         <td><span class="badge ${u.usertype === 'adminn' ? 'badge-1' : 'badge-6'}">${u.usertype === 'adminn' ? 'ผู้ดูแลห้องประชุม' : 'ผู้ใช้ทั่วไป'}</span></td>
-        <td>
+        <td style="white-space:nowrap;">
           <button class="btn btn-outline btn-sm" onclick="openMasterModal('user', ${u.row_id})">แก้ไข</button>
           <button class="btn btn-danger btn-sm" onclick="deleteMaster('users', ${u.row_id}, loadUsers)">ลบ</button>
         </td>
-      </tr>`
-    )
+        <td style="white-space:nowrap;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="badge ${isActive ? 'badge-6' : 'badge-0'}">${isActive ? '● ใช้งาน' : '○ ปิดการใช้งาน'}</span>
+            <button type="button" class="btn btn-sm ${isActive ? 'btn-outline' : 'btn-primary'}" onclick="toggleUserStatus(${u.row_id}, ${nextVal})">${isActive ? 'ปิดการใช้งาน' : 'เปิดใช้งาน'}</button>
+          </div>
+        </td>
+      </tr>`;
+    })
     .join('');
+}
+
+async function toggleUserStatus(id, nextActive) {
+  try {
+    await api(`/api/users/${id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: nextActive }),
+    });
+    loadUsers();
+  } catch (err) {
+    alert(err.message);
+  }
 }
 
 function openMasterModal(type, id = null) {
@@ -858,7 +878,8 @@ function openMasterModal(type, id = null) {
       <div class="form-actions"><button class="btn btn-primary full-btn" type="submit">บันทึก</button></div>
     `;
   } else if (type === 'user') {
-    const item = id ? cachedUsers.find((x) => x.row_id === id) : {};
+    const item = id ? cachedUsers.find((x) => x.row_id === id) : { is_active: 1 };
+    const isActive = Number(item?.is_active ?? 1) === 1;
     title.textContent = id ? 'แก้ไขผู้ใช้งาน' : 'เพิ่มผู้ใช้งาน';
     const unitOpts = state.units.map((u) => `<option value="${u.row_id}" ${u.row_id === item.unit_id ? 'selected' : ''}>${esc(u.unit_name)}</option>`).join('');
     form.innerHTML = `
@@ -873,6 +894,12 @@ function openMasterModal(type, id = null) {
         <select name="usertype">
           <option value="user" ${item.usertype !== 'adminn' ? 'selected' : ''}>ผู้ใช้ทั่วไป</option>
           <option value="adminn" ${item.usertype === 'adminn' ? 'selected' : ''}>ผู้ดูแลห้องประชุม</option>
+        </select>
+      </div>
+      <div class="form-group"><label>สถานะการใช้งาน</label>
+        <select name="is_active">
+          <option value="1" ${isActive ? 'selected' : ''}>ใช้งาน (สามารถเข้าสู่ระบบได้)</option>
+          <option value="0" ${!isActive ? 'selected' : ''}>ปิดการใช้งาน (เข้าสู่ระบบไม่ได้)</option>
         </select>
       </div>
       <div class="form-actions"><button class="btn btn-primary full-btn" type="submit">บันทึก</button></div>

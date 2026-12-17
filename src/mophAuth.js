@@ -236,6 +236,11 @@ function registerMophProviderRoutes(app, { resolveSessionUser }) {
 
       // Step 6: Map to local application session
       const sessionUser = await resolveSessionUser(profile, opdUser);
+      if (sessionUser?.__blocked) {
+        return res.status(403).send(
+          renderHtmlMessage('ไม่สามารถเข้าสู่ระบบได้', sessionUser.message || 'บัญชีนี้ถูกปิดการใช้งาน', true)
+        );
+      }
       if (!sessionUser) {
         return res.status(403).send(
           renderHtmlMessage('ไม่พบบัญชีในระบบ', `พบบัญชี HOSxP (${opdUser.loginname}) แต่ยังไม่สามารถเชื่อมโยงกับบัญชีในระบบนี้ได้`, true)

@@ -44,6 +44,13 @@ function requireAdmin(req, res, next) {
 
 // ==================== AUTH ====================
 app.get('/api/auth/me', async (req, res) => {
+  if (req.session.user && Number(req.session.user.row_id) > 0) {
+    const uRow = await db.get('SELECT row_id, COALESCE(is_active, 1) AS is_active FROM personaldata WHERE row_id = ?', [Number(req.session.user.row_id)]);
+    if (!uRow || Number(uRow.is_active) !== 1) {
+      req.session.destroy(() => {});
+      return res.json({ user: null });
+    }
+  }
   res.json({ user: req.session.user || null });
 });
 
@@ -52,10 +59,13 @@ app.post('/api/auth/login', async (req, res) => {
   if (!username || !password) {
     return res.status(400).json({ error: 'กรุณากรอก Username และ Password' });
   }
-  const user = (await db.get('SELECT row_id, title, fname, lname, telephone, unit_id, usertype, puchai FROM personaldata WHERE puchai = ? AND rahuspan = ?', [String(username).trim(), String(password).trim()]));
+  const user = (await db.get('SELECT row_id, title, fname, lname, telephone, unit_id, usertype, puchai, COALESCE(is_active, 1) AS is_active FROM personaldata WHERE puchai = ? AND rahuspan = ?', [String(username).trim(), String(password).trim()]));
 
   if (!user) {
     return res.status(401).json({ error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' });
+  }
+  if (Number(user.is_active ?? 1) !== 1) {
+    return res.status(403).json({ error: 'บัญชีผู้ใช้งานนี้ถูกปิดการใช้งาน ไม่สามารถเข้าสู่ระบบได้' });
   }
 
   const fullName = `${user.fname || ''} ${user.lname || ''}`.trim() || user.puchai;
@@ -83,10 +93,13 @@ registerMophProviderRoutes(app, {
     const firstTh = String(profile.firstname_th || '').trim();
     const lastTh = String(profile.lastname_th || '').trim();
     const titleTh = String(profile.special_title_th || profile.title_th || '').trim();
-    const cols = 'row_id, title, fname, lname, telephone, unit_id, usertype, puchai';
+    const cols = 'row_id, title, fname, lname, telephone, unit_id, usertype, puchai, COALESCE(is_active, 1) AS is_active';
     let user = (await db.get(`SELECT ${cols} FROM personaldata WHERE LOWER(puchai) = LOWER(?) LIMIT 1`, [loginname]));
     if (!user && firstTh && lastTh) {
       user = (await db.get(`SELECT ${cols} FROM personaldata WHERE fname LIKE ? AND lname LIKE ? LIMIT 1`, [`%${firstTh}%`, `%${lastTh}%`]));
+    }
+    if (user && Number(user.is_active ?? 1) !== 1) {
+      return { __blocked: true, message: 'บัญชีผู้ใช้งานนี้ถูกปิดการใช้งาน ไม่สามารถเข้าสู่ระบบได้' };
     }
     if (!user) {
       const f = firstTh || String(opdUser.name || loginname).split(/\s+/)[0] || loginname;
@@ -583,7 +596,7 @@ app.delete('/api/units/:id', requireAdmin, async (req, res) => {
 
 // ==================== USERS (personaldata) ====================
 app.get('/api/users', requireAdmin, async (req, res) => {
-  const rows = (await db.all(`SELECT p.row_id, p.title, p.fname, p.lname, p.telephone, p.unit_id, p.usertype, p.puchai, u.unit_name
+  const rows = (await db.all(`SELECT p.row_id, p.title, p.fname, p.lname, p.telephone, p.unit_id, p.usertype, p.puchai, COALESCE(p.is_active, 1) AS is_active, u.unit_name
        FROM personaldata p
        LEFT JOIN unit_all u ON u.row_id = p.unit_id
        ORDER BY p.row_id DESC`));
@@ -591,13 +604,14 @@ app.get('/api/users', requireAdmin, async (req, res) => {
 });
 
 app.post('/api/users', requireAdmin, async (req, res) => {
-  const { title, fname, lname, telephone, unit_id, usertype, puchai, rahuspan } = req.body;
+  const { title, fname, lname, telephone, unit_id, usertype, puchai, rahuspan, is_active } = req.body;
   if (!fname || !puchai || !rahuspan) {
     return res.status(400).json({ error: 'กรุณากรอก ชื่อ, Username และ Password' });
   }
+  const activeVal = is_active === 0 || is_active === '0' || is_active === false ? 0 : 1;
   try {
-    const info = (await db.run(`INSERT INTO personaldata (title, fname, lname, telephone, unit_id, usertype, puchai, rahuspan, d_update)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [title || '', fname.trim(), lname || '', telephone || '', Number(unit_id || 0), usertype === 'adminn' ? 'adminn' : 'user', puchai.trim(), rahuspan.trim(), nowSql()]));
+    const info = (await db.run(`INSERT INTO personaldata (title, fname, lname, telephone, unit_id, usertype, puchai, rahuspan, is_active, d_update)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [title || '', fname.trim(), lname || '', telephone || '', Number(unit_id || 0), usertype === 'adminn' ? 'adminn' : 'user', puchai.trim(), rahuspan.trim(), activeVal, nowSql()]));
     res.status(201).json({ row_id: info.lastInsertRowid });
   } catch {
     res.status(400).json({ error: 'Username นี้มีอยู่ในระบบแล้ว' });
@@ -609,8 +623,9 @@ app.put('/api/users/:id', requireAdmin, async (req, res) => {
   const existing = (await db.get('SELECT * FROM personaldata WHERE row_id = ?', [id]));
   if (!existing) return res.status(404).json({ error: 'ไม่พบผู้ใช้งาน' });
 
-  const { title, fname, lname, telephone, unit_id, usertype, puchai, rahuspan } = req.body;
-  (await db.run(`UPDATE personaldata SET title = ?, fname = ?, lname = ?, telephone = ?, unit_id = ?, usertype = ?, puchai = ?, rahuspan = ?, d_update = ? WHERE row_id = ?`, [title ?? existing.title,
+  const { title, fname, lname, telephone, unit_id, usertype, puchai, rahuspan, is_active } = req.body;
+  const activeVal = is_active === undefined ? Number(existing.is_active ?? 1) : (is_active === 0 || is_active === '0' || is_active === false ? 0 : 1);
+  (await db.run(`UPDATE personaldata SET title = ?, fname = ?, lname = ?, telephone = ?, unit_id = ?, usertype = ?, puchai = ?, rahuspan = ?, is_active = ?, d_update = ? WHERE row_id = ?`, [title ?? existing.title,
     fname ?? existing.fname,
     lname ?? existing.lname,
     telephone ?? existing.telephone,
@@ -618,9 +633,19 @@ app.put('/api/users/:id', requireAdmin, async (req, res) => {
     usertype === 'adminn' ? 'adminn' : 'user',
     puchai ?? existing.puchai,
     rahuspan ? rahuspan : existing.rahuspan,
+    activeVal,
     nowSql(),
     id]));
   res.json({ ok: true });
+});
+
+app.patch('/api/users/:id/status', requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  const existing = await db.get('SELECT row_id FROM personaldata WHERE row_id = ? LIMIT 1', [id]);
+  if (!existing) return res.status(404).json({ error: 'ไม่พบผู้ใช้งาน' });
+  const activeVal = req.body?.is_active === 0 || req.body?.is_active === '0' || req.body?.is_active === false ? 0 : 1;
+  await db.run('UPDATE personaldata SET is_active = ?, d_update = ? WHERE row_id = ?', [activeVal, nowSql(), id]);
+  res.json({ ok: true, is_active: activeVal });
 });
 
 app.delete('/api/users/:id', requireAdmin, async (req, res) => {
